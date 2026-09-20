@@ -7,14 +7,18 @@ Hier kannst du einen Inplaykalender in deinen Forum anzeigen lassen. Hierbei ist
 - MyAlert
   
 ## Variabeln
-**editpost**<br />
+**editpost**
+<br />
 ``{$inplaycalendar_plot}``
-**forumbit_depth1_cat**<br />
+**forumbit_depth1_cat**
+<br />
 ``{$forum['calendar']}``
-**header**<br />
+**header** 
+<br />
 ``{$inplaycalendar_alert}``
 ``{$inplaycalendar}``
-**newthread**<br />
+**newthread**
+<br />
 ``}{$inplaycalendar_plot}``
 
 <br />
