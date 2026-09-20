@@ -8,20 +8,20 @@ Hier kannst du einen Inplaykalender in deinen Forum anzeigen lassen. Hierbei ist
   
 ## Variabeln
 **editpost**
-<br />
+<br>
 ``{$inplaycalendar_plot}``
 **forumbit_depth1_cat**
-<br />
+<br>
 ``{$forum['calendar']}``
 **header** 
-<br />
+<br>
 ``{$inplaycalendar_alert}``
 ``{$inplaycalendar}``
 **newthread**
-<br />
+<br>
 ``}{$inplaycalendar_plot}``
 
-<br />
+<br>
 ## css
 **inplaycalendar.css**
 ```:root{
