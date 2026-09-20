@@ -6,7 +6,6 @@ Hier kannst du einen Inplaykalender in deinen Forum anzeigen lassen. Hierbei ist
 - [messagersystem by Ales](https://github.com/Ales12/messagersystem)
 - MyAlert
   
- <br />
 ## Variabeln
 **editpost**<br />
 ``{$inplaycalendar_plot}``
