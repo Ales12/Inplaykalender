@@ -182,7 +182,7 @@ function inplaycalendar_install()
 
     // templates
 
-        $templategroup = array(
+    $templategroup = array(
         "prefix" => "inplaycalendar",
         "title" => $db->escape_string("Inplaykalender"),
     );
@@ -1143,8 +1143,6 @@ function inplaycalendar_uninstall()
     $db->delete_query('settings', "name IN ('ic_year','ic_newyear','ic_secondyear','ic_birthday', 'ic_birthday_fid', 'ic_month', 'ic_birthday_format', 'ic_show_indexcalendar','ic_indexcalendar')");
     $db->delete_query('settinggroups', "name = 'inplaycalendar'");
     $db->delete_query("templates", "title LIKE '%inplaycalendar%'");
-    $db->delete_query('templategroups', "name = 'inplaycalendar'");
-    
     // Don't forget this
     rebuild_settings();
 
@@ -1309,9 +1307,23 @@ function inplaycalendar_misc()
             // einmal alle Monate und die korrekte Anzahl an Tagen generieren
             $countdays = cal_days_in_month(CAL_GREGORIAN, $month, $inplayyear);
 
-            // der Monat soll immer zweistellig sein, wenn er das nicht ist, setz bitte eine 0 davor.
+            // Monat zweistellig formatieren
             $monthcount = sprintf('%02d', $month);
-            for ($day = 1; $day < $countdays; $day++) {
+
+            // Wochentag des ersten Monatstages ermitteln
+            // Montag = 1, Sonntag = 7
+            $firstweekday = (int)date(
+                'N',
+                strtotime("$inplayyear-$monthcount-01")
+            );
+
+            // Leere DIVs für die Tage vor dem Monat erzeugen
+            for ($i = 1; $i < $firstweekday; $i++) {
+                $days .= '<div class="calendar-day empty"></div>';
+            }
+
+            // Alle Tage des Monats durchlaufen
+            for ($day = 1; $day <= $countdays; $day++) {
                 // um zu untersheiden, ob ein Ereignis (Szene, Event, Plot oder Geburtstag) ist und somit mit Pop up ist, oder nur eine Normale Zahl ist.
                 $status = "false";
                 // der Tag soll immer zweistellig sein. Wenn nicht, dann setz eine 0 davor.
@@ -1743,9 +1755,8 @@ function inplaycalendar_misc()
             } elseif ($row['active'] == 0) {
                 eval("\$plotmenu_noactive.= \"" . $templates->get("inplaycalendar_plotmenu_bit") . "\";");
             }
-            eval("\$plotmenu = \"" . $templates->get("inplaycalendar_plotmenu") . "\";");
         }
-
+        eval("\$plotmenu = \"" . $templates->get("inplaycalendar_plotmenu") . "\";");
         if ($mybb->get_input('plotid') == '') {
             $welcomeheadline = "";
             $welcometext = "";
@@ -1883,6 +1894,19 @@ function inplaycalendar_global()
         $today = "";
         // der Monat soll immer zweistellig sein, wenn er das nicht ist, setz bitte eine 0 davor.
         $monthcount = sprintf('%02d', $month);
+        $firstweekday = (int)date(
+            'N',
+            strtotime("$inplayyear-$monthcount-01")
+        );
+
+        // Leere DIVs vor dem ersten Tag erzeugen
+        $days = "";
+
+        for ($i = 1; $i < $firstweekday; $i++) {
+            $days .= '<div class="calendar-day empty"></div>';
+        }
+
+
         for ($day = 1; $day < $countdays; $day++) {
             // um zu untersheiden, ob ein Ereignis (Szene, Event, Plot oder Geburtstag) ist und somit mit Pop up ist, oder nur eine Normale Zahl ist.
             $status = "false";
