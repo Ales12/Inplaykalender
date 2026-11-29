@@ -52,7 +52,7 @@ function inplaycalendar_info()
         "version"        => "1.0",
         "guid"             => "",
         "codename"        => "",
-        "compatibility" => "*"
+        "compatibility" => "18*"
     );
 }
 
@@ -1176,7 +1176,7 @@ function inplaycalendar_activate()
         $alertTypeManager->add($alertType);
     }
     require MYBB_ROOT . "/inc/adminfunctions_templates.php";
-    find_replace_templatesets("editpost", "#" . preg_quote('{$prefixselect}') . "#i", '{$prefixselect}{$inplaycalendar_plot}');
+    find_replace_templatesets("editpost", "#" . preg_quote('{$prefixselect}') . "#i", '{$prefixselect}c);
     find_replace_templatesets("forumbit_depth1_cat", "#" . preg_quote('<table border="0" cellspacing="{$theme[\'borderwidth\']}" cellpadding="{$theme[\'tablespace\']}" class="tborder">') . "#i", '{$forum[\'calendar\']}<table border="0" cellspacing="{$theme[\'borderwidth\']}" cellpadding="{$theme[\'tablespace\']}" class="tborder">');
     find_replace_templatesets("header", "#" . preg_quote('<div class="wrapper">') . "#i", '<div class="wrapper">{$inplaycalendar_alert}');
     find_replace_templatesets("header", "#" . preg_quote('<navigation>') . "#i", '<navigation>{$inplaycalendar}');
@@ -1213,13 +1213,13 @@ function inplaycalendar_settings_change()
 
     $result = $db->simple_select('settinggroups', 'gid', "name='inplaycalendar'", array("limit" => 1));
     $group = $db->fetch_array($result);
-    $inplaycalendar_settings_peeker = ($mybb->input['gid'] == $group['gid']) && ($mybb->request_method != 'post');
+    $inplaycalendar_settings_peeker = ($mybb->get_input('gid', MyBB::INPUT_INT) == ($group['gid'] ?? 0)) && ($mybb->request_method != 'post');
 }
 function inplaycalendar_settings_peek(&$peekers)
 {
     global $mybb, $inplaycalendar_settings_peeker;
 
-    if ($inplaycalendar_settings_peeker) {
+    if (!empty($inplaycalendar_settings_peeker)) {
         $peekers[] = 'new Peeker($(".setting_ic_newyear"), $("#row_setting_ic_secondyear"),/1/,true)';
         $peekers[] = 'new Peeker($(".setting_ic_birthday"), $("#row_setting_ic_birthday_fid"),/1/,true)';
         $peekers[] = 'new Peeker($(".setting_ic_birthday"), $("#row_setting_ic_birthday_format"),/1/,true)';
@@ -1228,15 +1228,15 @@ function inplaycalendar_settings_peek(&$peekers)
 }
 
 // Gruppenbearbeitung
-$plugins->add_hook("admin_formcontainer_end", "inplaycalendar_usergroup_permission");
-$plugins->add_hook("admin_user_groups_edit_commit", "inplaycalendar_usergroup_permission_commit");
+
+
 function inplaycalendar_usergroup_permission()
 {
     global $mybb, $lang, $form, $form_container, $run_module;
     $lang->load('inplaycalendar');
-    if ($run_module == 'user' && !empty($form_container->_title) & !empty($lang->misc) & $form_container->_title == $lang->misc) {
+    if ($run_module == 'user' && !empty($form_container->_title) && !empty($lang->misc) && $form_container->_title == $lang->misc) {
         $inplaycalendar_options = array(
-            $form->generate_check_box('canaddevent', 1, $lang->inplaycalendar_canaddevent, array("checked" => $mybb->input['canaddevent'])),
+            $form->generate_check_box('canaddevent', 1, $lang->inplaycalendar_canaddevent, array("checked" => !empty($mybb->input['canaddevent']))),
         );
         $form_container->output_row($lang->inplaycalendar_settingseventadd, "", "<div class=\"group_settings_bit\">" . implode("</div><div class=\"group_settings_bit\">", $inplaycalendar_options) . "</div>");
     }
@@ -1250,19 +1250,176 @@ function inplaycalendar_usergroup_permission_commit()
 
 
 // Komplette Inplaykalenderübersicht
+function inplaycalendar_month_names()
+{
+    global $lang;
+    return array(1 => $lang->ic_january, 2 => $lang->ic_february, 3 => $lang->ic_march, 4 => $lang->ic_april, 5 => $lang->ic_may, 6 => $lang->ic_june, 7 => $lang->ic_july, 8 => $lang->ic_august, 9 => $lang->ic_september, 10 => $lang->ic_october, 11 => $lang->ic_november, 12 => $lang->ic_december);
+}
+
+function inplaycalendar_year($value)
+{
+    $year = (int)$value;
+    return $year >= 1 && $year <= 9999 ? $year : (int)date('Y');
+}
+
+function inplaycalendar_scene_visible($scene)
+{
+    global $mybb;
+    if ((int)($scene['visible'] ?? 0) !== 1) { return false; }
+    $fid = (int)$scene['fid'];
+    $forum = get_forum($fid);
+    $permissions = forum_permissions($fid);
+    if (!$forum || empty($permissions['canview']) || empty($permissions['canviewthreads'])) { return false; }
+    if (!empty($permissions['canonlyviewownthreads']) && (int)$scene['uid'] !== (int)$mybb->user['uid'] && !is_moderator($fid)) { return false; }
+    foreach (array_unique(array_merge(array($fid), array_map('intval', explode(',', $forum['parentlist'])))) as $parent) {
+        if ($parent && !empty(get_forum($parent)['password'])) { return false; }
+    }
+    return true;
+}
+
+function inplaycalendar_character_links($value)
+{
+    global $db;
+    static $users = array();
+    $links = array();
+    foreach (array_unique(array_map('trim', explode(',', (string)$value))) as $chara) {
+        if ($chara === '') { continue; }
+        if (!array_key_exists($chara, $users)) {
+            $name = $db->escape_string($chara);
+            $users[$chara] = $db->fetch_array($db->simple_select('users', 'uid,username,usergroup,displaygroup', "username = '{$name}'"));
+        }
+        $row = $users[$chara];
+        $links[] = $row ? build_profile_link(format_name(htmlspecialchars_uni($row['username']), $row['usergroup'], $row['displaygroup']), (int)$row['uid']) : htmlspecialchars_uni($chara);
+    }
+    return implode(' • ', $links);
+}
+
+function inplaycalendar_birthdays()
+{
+    global $db, $mybb;
+    static $birthdays = null;
+    if ($birthdays !== null) { return $birthdays; }
+    $birthdays = array();
+    $custom = (int)$mybb->settings['ic_birthday'] === 1;
+    $field = (string)$mybb->settings['ic_birthday_fid'];
+    $format = (int)$mybb->settings['ic_birthday_format'];
+    if ($custom && (!preg_match('/^fid[0-9]+$/D', $field) || !$db->field_exists($field, 'userfields') || !in_array($format, array(0,1,2), true))) { return $birthdays; }
+    $column = $custom ? "uf.{$field}" : 'u.birthday';
+    $join = $custom ? " INNER JOIN " . TABLE_PREFIX . "userfields uf ON u.uid = uf.ufid" : '';
+    $query = $db->query("SELECT u.uid,u.username,u.usergroup,u.displaygroup,{$column} AS birthdate FROM " . TABLE_PREFIX . "users u{$join} WHERE {$column} <> '' ORDER BY u.username ASC");
+    while ($row = $db->fetch_array($query)) {
+        $value = trim($row['birthdate']);
+        $separator = $custom && $format === 0 ? '.' : '-';
+        $parts = explode($separator, $value);
+        if (count($parts) !== 3 || !ctype_digit($parts[0]) || !ctype_digit($parts[1]) || !ctype_digit($parts[2])) { continue; }
+        if ($custom && $format === 2) { list($year, $month, $day) = array_map('intval', $parts); }
+        else { list($day, $month, $year) = array_map('intval', $parts); }
+        if (!checkdate($month, $day, $year)) { continue; }
+        $row['birthyear'] = $year;
+        $birthdays[sprintf('%02d-%02d', $month, $day)][] = $row;
+    }
+    return $birthdays;
+}
+
+function inplaycalendar_render_months(array $months, $include_year = false)
+{
+    global $db, $templates, $lang;
+    if (!$months) { return ''; }
+    $montharray = inplaycalendar_month_names();
+    $ranges = array();
+    foreach ($months as $pair) {
+        list($inplayyear, $month) = $pair;
+        $start = sprintf('%04d-%02d-01', $inplayyear, $month);
+        $end = sprintf('%04d-%02d-%02d', $inplayyear, $month, (int)date('t', strtotime($start)));
+        $ranges[] = array($start, $end);
+    }
+    $starts = array_column($ranges, 0);
+    $ends = array_column($ranges, 1);
+    $first = min($starts);
+    $last = max($ends);
+    $scenes_by_date = array();
+    if ($db->field_exists('date', 'threads') && $db->field_exists('charas', 'threads') && $db->field_exists('place', 'threads')) {
+        $query = $db->simple_select('threads', 'tid,fid,uid,visible,subject,date,place,charas', "date BETWEEN '{$first}' AND '{$last}' AND visible = 1", array('order_by' => 'subject'));
+        while ($scene = $db->fetch_array($query)) {
+            if (inplaycalendar_scene_visible($scene)) { $scenes_by_date[$scene['date']][] = $scene; }
+        }
+    }
+    $events_list = $plots_list = array();
+    $query = $db->simple_select('inplayevents', '*', "eventdatestart <= '{$last}' AND eventdateend >= '{$first}' AND ok = 1");
+    while ($event = $db->fetch_array($query)) { $events_list[] = $event; }
+    $query = $db->simple_select('inplayplots', '*', "plotdatestart <= '{$last}' AND plotdateend >= '{$first}'");
+    while ($plot = $db->fetch_array($query)) { $plots_list[] = $plot; }
+    $birthdays = inplaycalendar_birthdays();
+    $inplay_month = '';
+    foreach ($months as $pair) {
+        list($inplayyear, $month) = $pair;
+        $monthname = $montharray[$month] . ($include_year ? ' ' . $inplayyear : '');
+        $monthcount = sprintf('%02d', $month);
+        $start = sprintf('%04d-%02d-01', $inplayyear, $month);
+        $countdays = (int)date('t', strtotime($start));
+        $firstweekday = (int)date('N', strtotime($start));
+        $days = str_repeat('<div class="calendar-day empty"></div>', $firstweekday - 1);
+        for ($day = 1; $day <= $countdays; $day++) {
+            $daycount = sprintf('%02d', $day);
+            $inplaydate = sprintf('%04d-%02d-%02d', $inplayyear, $month, $day);
+            $theday = $daycount . $monthcount . $inplayyear . ($include_year ? '_global' : '_overview');
+            $today = $daycount . '.' . $monthcount . '.' . $inplayyear;
+            $scenes = $birthdaycharas = $inplayevents = $inplayplots = '';
+            $inplayscenes = $birthday = $events = $plots = '';
+            foreach ($scenes_by_date[$inplaydate] ?? array() as $scene) {
+                $scenetitle = "<a href='showthread.php?tid=" . (int)$scene['tid'] . "'>" . htmlspecialchars_uni($scene['subject']) . "</a>";
+                $scenedate = $today;
+                $sceneplace = htmlspecialchars_uni($scene['place']);
+                $scenecharas = inplaycalendar_character_links($scene['charas']);
+                eval('$scenes .= "' . $templates->get('inplaycalendar_scenes') . '";');
+                $inplayscenes = 'ic_scenes';
+            }
+            foreach ($birthdays[$monthcount . '-' . $daycount] ?? array() as $chara) {
+                if ($chara['birthyear'] > $inplayyear) { continue; }
+                $charaname = build_profile_link(format_name(htmlspecialchars_uni($chara['username']), $chara['usergroup'], $chara['displaygroup']), (int)$chara['uid']);
+                $charaage = ($inplayyear - $chara['birthyear']) . ' Jahre';
+                eval('$birthdaycharas .= "' . $templates->get('inplaycalendar_birthday') . '";');
+                $birthday = 'ic_birthday';
+            }
+            foreach ($events_list as $event) {
+                if ($event['eventdatestart'] > $inplaydate || $event['eventdateend'] < $inplaydate) { continue; }
+                $eventname = htmlspecialchars_uni($event['eventname']);
+                $eventplace = $lang->sprintf($lang->ic_eventplotplace, htmlspecialchars_uni($event['eventplace']));
+                eval('$inplayevents .= "' . $templates->get('inplaycalendar_events') . '";');
+                $events = 'ic_events';
+            }
+            foreach ($plots_list as $plot) {
+                if ($plot['plotdatestart'] > $inplaydate || $plot['plotdateend'] < $inplaydate) { continue; }
+                $plotname = htmlspecialchars_uni($plot['plotname']);
+                $plotplace = $lang->sprintf($lang->ic_eventplotplace, htmlspecialchars_uni($plot['plotplace']));
+                eval('$inplayplots .= "' . $templates->get('inplaycalendar_plots') . '";');
+                $plots = 'ic_plots';
+            }
+            $style = $birthday . ' ' . $inplayscenes . ' ' . $plots . ' ' . $events;
+            $status = trim($style) !== '' ? 'true' : 'false';
+            if ($status === 'true') { eval('$days .= "' . $templates->get('inplaycalendar_day_popup') . '";'); }
+            else { eval('$days .= "' . $templates->get('inplaycalendar_day') . '";'); }
+        }
+        eval('$inplay_month .= "' . $templates->get('inplaycalendar_month') . '";');
+    }
+    return $inplay_month;
+}
+
 function inplaycalendar_misc()
 {
-    global $mybb, $templates, $lang, $header, $headerinclude, $footer, $db, $parser, $style, $eventmenu_bit, $plotmenu, $firstday;
+    global $mybb, $templates, $lang, $header, $headerinclude, $footer, $theme, $db, $parser, $style, $eventmenu_bit, $plotmenu, $firstday;
+    if (!in_array($mybb->get_input('action'), array('inplaycalendar','allevents','allplots','addevent'), true)) { return; }
+    $eventmenu_bit = $plotmenu_active = $plotmenu_noactive = $addeventmenu = $plotscenes = '';
+    $allplotsactive = $calendaractive = $alleventsactive = '';
     $lang->load('inplaycalendar');
-
 
     $newyear = $mybb->settings['ic_newyear'];
     $inplayyear = $mybb->settings['ic_year'];
     $secondyear = $mybb->settings['ic_secondyear'];
     $whichbirthday = $mybb->settings['ic_birthday'];
     $birthdayfid = $mybb->settings['ic_birthday_fid'];
-    $inplayinplayscenes = $mybb->settings['ipt_inplay_id'];
-    $archiveinplayscenes = $mybb->settings['ipt_archive_id'];
+    $inplayinplayscenes = (int)($mybb->settings['ipt_inplay_id'] ?? 0);
+    $archiveinplayscenes = (int)($mybb->settings['ipt_archive_id'] ?? 0);
     $birthdayformat = $mybb->settings['ic_birthday_format'];
 
     require_once MYBB_ROOT . "inc/class_parser.php";
@@ -1284,7 +1441,8 @@ function inplaycalendar_misc()
         if ($newyear  == 1) {
             $yearoverview = $lang->sprintf($lang->ic_yearoverview, $inplayyear, $secondyear);
             if (!empty($mybb->input['year'])) {
-                $inplayyear = $mybb->input['year'];
+                $requested = $mybb->get_input('year', MyBB::INPUT_INT);
+                if (in_array($requested, array((int)$inplayyear, (int)$secondyear), true)) { $inplayyear = $requested; }
             }
         }
         // Do something, for example I'll create a page using the hello_world_template
@@ -1292,325 +1450,11 @@ function inplaycalendar_misc()
         // Add a breadcrumb
         add_breadcrumb($inplaycalendartitle, "misc.php?action=inplaycalendar");
 
-        $montharray = array("1" => $lang->ic_january, "2" => $lang->ic_february, "3" => $lang->ic_march, "4" => $lang->ic_april, "5" => $lang->ic_may, "6" => $lang->ic_june, "7" => $lang->ic_july, "8" => $lang->ic_august, "9" => $lang->ic_september, "10" => $lang->ic_october, "11" => $lang->ic_november, "12" => $lang->ic_december,);
-
-        foreach ($montharray as $month => $monthname) {
-            $countdays = 0;
-            $days = "";
-            $birthdaycharas = "";
-            $scenes = "";
-            $inplayevents  = "";
-            $birthdaycharas = "";
-            $inplayplots = "";
-            $today = "";
-
-            // einmal alle Monate und die korrekte Anzahl an Tagen generieren
-            $countdays = cal_days_in_month(CAL_GREGORIAN, $month, $inplayyear);
-
-            // Monat zweistellig formatieren
-            $monthcount = sprintf('%02d', $month);
-
-            // Wochentag des ersten Monatstages ermitteln
-            // Montag = 1, Sonntag = 7
-            $firstweekday = (int)date(
-                'N',
-                strtotime("$inplayyear-$monthcount-01")
-            );
-
-            // Leere DIVs für die Tage vor dem Monat erzeugen
-            for ($i = 1; $i < $firstweekday; $i++) {
-                $days .= '<div class="calendar-day empty"></div>';
-            }
-
-            // Alle Tage des Monats durchlaufen
-            for ($day = 1; $day <= $countdays; $day++) {
-                // um zu untersheiden, ob ein Ereignis (Szene, Event, Plot oder Geburtstag) ist und somit mit Pop up ist, oder nur eine Normale Zahl ist.
-                $status = "false";
-                // der Tag soll immer zweistellig sein. Wenn nicht, dann setz eine 0 davor.
-                $daycount = sprintf('%02d', $day);
-
-                // generiere ID für das Pop up :D muss klar definiert sein, deswegen diese zusammensetzung
-                $theday = $day . $month . $inplayyear;
-
-                // Inplaydatum zusammensetzen, um es vergleichen zu können
-                $inplaydate = $inplayyear . "-" . $monthcount . "-" . $daycount;
-                // bau die Styleklasse
-                $style = "";
-                $inplayscenes = "";
-                $birthday = "";
-                $events = "";
-                $plots = "";
-
-                // Szenen ziehen
-                $get_inplayscenes = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "threads t
-                    LEFT JOIN " . TABLE_PREFIX . "forums f
-                    on (t.fid = f.fid)
-                   where t.date = '{$inplaydate}'
-                     and t.visible = 1
-                     order by t.subject ASC
-            ");
-
-                while ($scene = $db->fetch_array($get_inplayscenes)) {
-                    $scenetitle = "";
-                    $scenedate = "";
-                    $sceneplace = "";
-                    $scenecharas = "";
-                    if (!empty($scene)) {
-                        $scenetitle = "<a href='showthread.php?tid={$scene['tid']}'>" . $scene['subject'] . "</a>";
-                        $scenedate = date("d.m.Y", strtotime($scene['date']));
-                        $sceneplace = $scene['place'];
-                        $get_charas = explode(",", $scene['charas']);
-                        $charalist = array();
-                        foreach ($get_charas as $chara) {
-                            $chara = $db->escape_string($chara);
-                            $chara_query = $db->simple_select("users", "*", "username ='$chara'");
-                            $get_chara = $db->fetch_array($chara_query);
-                            if (!empty($get_chara)) {
-                                $username = format_name($get_chara['username'], $get_chara['usergroup'], $get_chara['displaygroup']);
-                                $chara = build_profile_link($username, $get_chara['uid']);
-                            }
-
-                            array_push($charalist, $chara);
-                        }
-
-                        //lasst uns die Charas wieder zusammenkleben :D
-                        $scenecharas = implode(" • ", $charalist);
-                        eval('$scenes .= "' . $templates->get('inplaycalendar_scenes') . '";');
-                        $status = "true";
-                        $inplayscenes = "ic_scenes";
-                    }
-                }
-
-                // geburtstage
-
-                $lastday = $day . "." . $month . "." . $inplayyear;
-                $inplay = new DateTime($lastday);
-
-                // auslesen Geburtstagsfeld
-                if ($whichbirthday == 0) {
-                    $birthdate = $day . "-" . $month;
-                    $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users
-                WHERE birthday like '{$birthdate}-%'
-                ORDER BY username ASC
-                ");
-
-                    while ($chara = $db->fetch_array($get_birthday)) {
-
-                        $charaage = 0;
-                        $charaname = "";
-
-                        $username = format_name($chara['username'], $chara['usergroup'], $chara['displaygroup']);
-                        $charaname = build_profile_link($username, $chara['uid']);
-
-                        if (!empty($chara['birthday'])) {
-
-                            $explode_birthday = explode("-", $chara['birthday']);
-
-                            // nun ist jeder Part vom Geburtstag ein eigener Array eingetrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                            $birth_day = $explode_birthday[0];
-                            $birth_month = $explode_birthday[1];
-                            $birth_year = $explode_birthday[2];
-
-
-
-                            $birth_year_count = strlen($birth_year);
-
-                            // dann gucken wir mal, ob das Geburtsjahr 4 Ziffern hat, sonst müssen wir auffüllen.
-                            if ($birth_year_count < 4) {
-                                $zero = "";
-                                for ($i = $birth_year_count; $i <= 3; $i++) {
-                                    $zero = "0";
-                                }
-                                $birthyear = $zero . $birth_year;
-                            } else {
-                                $birthyear = $birth_year;
-                            }
-
-                            // wir formatieren Geburtstag neu :) und berechnen den Geburtstag daraus.
-
-                            $charabirthday = new DateTime($birth_day . "." . $birth_month . "." . $birthyear);
-                            $interval = $inplay->diff($charabirthday);
-                            $charaage = $interval->format("%Y Jahre");
-                        }
-                        eval('$birthdaycharas .= "' . $templates->get('inplaycalendar_birthday') . '";');
-                        if ($status != "true") {
-                            $status = "true";
-                        }
-                        $birthday = "ic_birthday";
-                    }
-                }
-                // auslesen aus Profilfeld
-                elseif ($whichbirthday == 1) {
-                    $birthdate = sprintf('%02d', $day) . "-" . sprintf('%02d', $month);
-                    $birthdate2 = sprintf('%02d', $day) . "." . sprintf('%02d', $month);
-                    $birthdate3 = sprintf('%02d', $month) . "-" . sprintf('%02d', $day);
-
-                    if ($birthdayformat == 0) {
-                        // Geburtstagsformat dd.mm.yyyy
-                        $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '{$birthdate2}.%'
-                ORDER BY username ASC
-                ");
-                    } elseif ($birthdayformat == 1) {
-                        // Geburtstagsformat dd-mm-yyyy
-                        $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '{$birthdate}-%'
-                ORDER BY username ASC
-                ");
-                    } elseif ($birthdayformat == 2) {
-
-                        // Geburtstagsformat yyyy-mm-dd
-                        $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '%-{$birthdate3}'
-                ORDER BY username ASC
-                ");
-                    }
-
-
-                    while ($chara = $db->fetch_array($get_birthday)) {
-
-                        $charaage = 0;
-                        $charaname = "";
-
-                        $username = format_name($chara['username'], $chara['usergroup'], $chara['displaygroup']);
-                        $charaname = build_profile_link($username, $chara['uid']);
-
-                        if (!empty($chara[$birthdayfid])) {
-
-                            if ($birthdayformat == 0) {
-                                // Geburtstagsformat dd.mm.yyyy
-                                $explode_birthday = explode(".", $chara[$birthdayfid]);
-
-                                // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                                $birth_day = $explode_birthday[0];
-                                $birth_month = $explode_birthday[1];
-                                $birth_year = $explode_birthday[2];
-                            } elseif ($birthdayformat == 1) {
-                                // Geburtstagsformat dd-mm-yyyy
-                                $explode_birthday = explode("-", $chara[$birthdayfid]);
-
-                                // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                                $birth_day = $explode_birthday[0];
-                                $birth_month = $explode_birthday[1];
-                                $birth_year = $explode_birthday[2];
-                            } elseif ($birthdayformat == 2) {
-
-                                // Geburtstagsformat yyyy-mm-dd
-                                $explode_birthday = explode("-", $chara[$birthdayfid]);
-
-                                // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                                $birth_day = $explode_birthday[2];
-                                $birth_month = $explode_birthday[1];
-                                $birth_year = $explode_birthday[0];
-                            }
-
-                            $birth_year_count = strlen($birth_year);
-
-                            // dann gucken wir mal, ob das Geburtsjahr 4 Ziffern hat, sonst müssen wir auffüllen.
-                            if ($birth_year_count < 4) {
-                                $zero = "";
-                                for ($i = $birth_year_count; $i <= 3; $i++) {
-                                    $zero = "0";
-                                }
-                                $birthyear = $zero . $birth_year;
-                            } else {
-                                $birthyear = $birth_year;
-                            }
-
-                            // wir formatieren Geburtstag neu :) und berechnen den Geburtstag daraus.
-
-                            $charabirthday = new DateTime($birth_day . "." . $birth_month . "." . $birthyear);
-                            $interval = $inplay->diff($charabirthday);
-                            $charaage = $interval->format("%Y Jahre");
-                        }
-                        eval('$birthdaycharas .= "' . $templates->get('inplaycalendar_birthday') . '";');
-                        if ($status != "true") {
-                            $status = "true";
-                        }
-                        $birthday = "ic_birthday";
-                    }
-                }
-
-                // events anzeigen
-
-                $inplaydate = $db->escape_string($inplaydate);
-
-                $get_events = $db->query("
-                        SELECT *
-                        FROM " . TABLE_PREFIX . "inplayevents
-                        WHERE '{$inplaydate}' BETWEEN eventdatestart AND eventdateend
-                        and ok != 0
-                    ");
-
-                while ($event = $db->fetch_array($get_events)) {
-                    $eventname = "";
-                    $eventplace = "";
-                    $inplayevents = "";
-
-                    $eventname = $event['eventname'];
-                    $eventplace = $lang->sprintf($lang->ic_eventplotplace, $event['eventplace']);
-
-                    eval('$inplayevents .= "' . $templates->get('inplaycalendar_events') . '";');
-
-                    if ($status != "true") {
-                        $status = "true";
-                    }
-
-                    $events = "ic_events";
-                }
-
-                $get_plots = $db->query("
-                        SELECT *
-                        FROM " . TABLE_PREFIX . "inplayplots
-                        WHERE '{$inplaydate}' BETWEEN plotdatestart AND plotdateend
-                    ");
-
-                while ($plot = $db->fetch_array($get_plots)) {
-                    $plotname = "";
-                    $plotplace = "";
-                    $inplayplots = "";
-
-                    $plotname = $plot['plotname'];
-                    $plotplace = $lang->sprintf($lang->ic_eventplotplace, $plot['plotplace']);
-
-                    eval('$inplayplots .= "' . $templates->get('inplaycalendar_plots') . '";');
-
-                    if ($status != "true") {
-                        $status = "true";
-                    }
-
-                    $plots = "ic_plots";
-                }
-
-
-                // aktuelle Datum
-                $today = $daycount . "." . $monthcount . "." . $inplayyear;
-
-
-
-                $style = $birthday . " " . $inplayscenes . " " . $plots . " " . $events;
-
-                if ($status == "true") {
-                    eval('$days .= "' . $templates->get('inplaycalendar_day_popup') . '";');
-                } else {
-                    eval('$days .= "' . $templates->get('inplaycalendar_day') . '";');
-                }
-            }
-
-            eval('$inplay_month  .= "' . $templates->get('inplaycalendar_month') . '";');
+        $months = array();
+        for ($month = 1; $month <= 12; $month++) {
+            $months[] = array(inplaycalendar_year($inplayyear), $month);
         }
-
+        $inplay_month = inplaycalendar_render_months($months);
 
         $allplotsactive = "";
         $calendaractive = "class='ic_nav_active'";
@@ -1639,12 +1483,12 @@ function inplaycalendar_misc()
             $eventname = "";
 
             $eventid = $row['eid'];
-            $eventname = $row['eventname'];
+            $eventname = htmlspecialchars_uni($row['eventname']);
             eval("\$eventmenu_bit.= \"" . $templates->get("inplaycalendar_eventmenu_bit") . "\";");
         }
 
 
-        if ($mybb->usergroup['canaddevent'] != 0 && $mybb->user['uid'] != 0) {
+        if (!empty($mybb->usergroup['canaddevent']) && $mybb->user['uid'] != 0) {
             eval("\$addeventmenu = \"" . $templates->get("inplaycalendar_addeventmenu") . "\";");
         }
 
@@ -1660,7 +1504,7 @@ function inplaycalendar_misc()
             eval("\$showevent = \"" . $templates->get("inplaycalendar_welcome") . "\";");
         } else {
 
-            $eventid = $mybb->get_input('eventid');
+            $eventid = $mybb->get_input('eventid', MyBB::INPUT_INT);
 
             $get_event = $db->query("SELECT *
               FROM " . TABLE_PREFIX . "inplayevents
@@ -1669,6 +1513,7 @@ function inplaycalendar_misc()
         ");
 
             $row = $db->fetch_array($get_event);
+            if (!$row) { error('Dieses Event wurde nicht gefunden.'); }
             $eventname = "";
             $eventdate = "";
             $eventdesc = "";
@@ -1681,11 +1526,11 @@ function inplaycalendar_misc()
             $eventstart = date("d.m.Y", strtotime($row['eventdatestart']));
             $eventend = date("d.m.Y", strtotime($row['eventdateend']));
 
-            $eventname = $row['eventname'];
+            $eventname = htmlspecialchars_uni($row['eventname']);
             $eventdate = $lang->sprintf($lang->ic_eventdate, $eventstart, $eventend);
-            $eventgroup = $lang->sprintf($lang->ic_eventshowgroup, $row['eventgroup']);
-            $eventplace = $lang->sprintf($lang->ic_eventshowplace, $row['eventplace']);
-            $eventdesc = html_entity_decode($parser->parse_message($row['eventdesc'], $options));
+            $eventgroup = $lang->sprintf($lang->ic_eventshowgroup, htmlspecialchars_uni($row['eventgroup']));
+            $eventplace = $lang->sprintf($lang->ic_eventshowplace, htmlspecialchars_uni($row['eventplace']));
+            $eventdesc = $parser->parse_message($row['eventdesc'], array_merge($options, array("allow_html" => 0)));
 
             $eventtitle = $lang->sprintf($lang->ic_eventtitle, $eventname);
 
@@ -1701,7 +1546,7 @@ function inplaycalendar_misc()
     }
 
     if ($mybb->get_input('action') == 'addevent') {
-        if ($mybb->usergroup['canaddevent'] == 0 && $mybb->user['uid'] == 0) {
+        if (empty($mybb->usergroup['canaddevent']) || empty($mybb->user['uid'])) {
             error_no_permission();
         }
 
@@ -1712,18 +1557,23 @@ function inplaycalendar_misc()
         $all_activemonth = $mybb->settings['ic_month'];
         $firstmonth = array_map('trim', explode(',', $all_activemonth));
 
-        $fristday = $inplayyear . "-" . sprintf('%02d', $firstmonth[0]) . "-01";
+        $firstday = $fristday = sprintf('%04d-%02d-01', (int)$inplayyear, (int)($firstmonth[0] ?? 1));
 
-        if (isset($_POST['submitevent'])) {
+        if ($mybb->request_method === 'post' && isset($mybb->input['submitevent'])) {
+            verify_post_check($mybb->get_input('my_post_key'));
+            $start = $mybb->get_input('startdate');
+            $end = $mybb->get_input('enddate');
+            if (trim($mybb->get_input('eventname')) === '' || !inplaycalendar_date_valid($start) || !inplaycalendar_date_valid($end) || $start > $end) { error('Bitte gib einen gültigen Zeitraum ein.'); }
 
             $new_event = array(
-                "eventname" => $db->escape_string($_POST['eventname']),
-                "eventplace" =>  $db->escape_string($_POST['eventplace']),
-                "eventdatestart" => $_POST['startdate'],
-                "eventdateend" => $_POST['enddate'],
-                "eventdesc" => $db->escape_string($_POST['eventdesc']),
-                "eventgroup" =>  $db->escape_string($_POST['eventgroup']),
-                "uid" => $mybb->user['uid']
+                "eventname" => $db->escape_string($mybb->get_input('eventname')),
+                "eventplace" =>  $db->escape_string($mybb->get_input('eventplace')),
+                "eventdatestart" => $db->escape_string($start),
+                "eventdateend" => $db->escape_string($end),
+                "eventdesc" => $db->escape_string($mybb->get_input('eventdesc')),
+                "eventgroup" =>  $db->escape_string($mybb->get_input('eventgroup')),
+                "uid" => (int)$mybb->user['uid'],
+                "ok" => 0
             );
 
             $db->insert_query("inplayevents", $new_event);
@@ -1732,6 +1582,7 @@ function inplaycalendar_misc()
 
         eval("\$menu = \"" . $templates->get("inplaycalendar_menu") . "\";");
         eval("\$page = \"" . $templates->get("inplaycalendar_addevent") . "\";");
+        $page = inplaycalendar_form_tokens($page, "misc.php?action=addevent");
         output_page($page);
     }
 
@@ -1749,7 +1600,7 @@ function inplaycalendar_misc()
             $plotid = 0;
             $plotname = "";
             $plotid = $row['pid'];
-            $plotname = $row['plotname'];
+            $plotname = htmlspecialchars_uni($row['plotname']);
             if ($row['active'] == 1) {
                 eval("\$plotmenu_active.= \"" . $templates->get("inplaycalendar_plotmenu_bit") . "\";");
             } elseif ($row['active'] == 0) {
@@ -1763,10 +1614,11 @@ function inplaycalendar_misc()
 
             $welcomeheadline = $lang->ic_showallplots;
             $welcometext = $lang->ic_welcomeplots;
+            if ($plotscenes === '') { $plotscenes = $lang->ic_noscenes; }
             eval("\$showplot = \"" . $templates->get("inplaycalendar_welcome") . "\";");
         } else {
 
-            $plotid = $mybb->get_input('plotid');
+            $plotid = $mybb->get_input('plotid', MyBB::INPUT_INT);
 
             $get_plot = $db->query("SELECT *
               FROM " . TABLE_PREFIX . "inplayplots
@@ -1774,6 +1626,7 @@ function inplaycalendar_misc()
         ");
 
             $row = $db->fetch_array($get_plot);
+            if (!$row) { error('Dieser Plot wurde nicht gefunden.'); }
             $plotname = "";
             $plotdate = "";
             $plotdesc = "";
@@ -1786,17 +1639,17 @@ function inplaycalendar_misc()
             $plotstart = date("d.m.Y", strtotime($row['plotdatestart']));
             $plotend = date("d.m.Y", strtotime($row['plotdateend']));
 
-            $plotname = $row['plotname'];
+            $plotname = htmlspecialchars_uni($row['plotname']);
             $plotdate = $lang->sprintf($lang->ic_plotdate, $plotstart, $plotend);
-            $plotgroup = $lang->sprintf($lang->ic_plotshowgroup, $row['plotgroup']);
-            $plotplace = $lang->sprintf($lang->ic_plotshowplace, $row['plotplace']);
-            $plotdesc = html_entity_decode($parser->parse_message($row['plotdesc'], $options));
+            $plotgroup = $lang->sprintf($lang->ic_plotshowgroup, htmlspecialchars_uni($row['plotgroup']));
+            $plotplace = $lang->sprintf($lang->ic_plotshowplace, htmlspecialchars_uni($row['plotplace']));
+            $plotdesc = $parser->parse_message($row['plotdesc'], $options);
 
             $plottitle = $lang->sprintf($lang->ic_plottitle, $plotname);
 
             $get_scenes = $db->query("SELECT *
             FROM " . TABLE_PREFIX . "threads t
-            where plotid = '{$plotid}'
+            where plotid = '{$plotid}' AND visible = 1
             ");
 
 
@@ -1804,34 +1657,18 @@ function inplaycalendar_misc()
                 $plotscenes = $lang->ic_noscenes;
             } else {
                 while ($scene = $db->fetch_array($get_scenes)) {
+                    if (!inplaycalendar_scene_visible($scene)) { continue; }
                     $scenetitle = "";
                     $scenecharas = "";
                     $sceneinfos = "";
 
                     $tid = $scene['tid'];
-                    $scenetitle = "<a href='showthread.php?tid={$tid}'>{$scene['subject']}</a>";
+                    $scenetitle = "<a href='showthread.php?tid={$tid}'>" . htmlspecialchars_uni($scene['subject']) . "</a>";
 
-                    $get_charas = explode(",", $scene['charas']);
-                    // Charakter bisschen hübsch machen
-                    $charalist = array();
-                    foreach ($get_charas as $chara) {
-                        $chara = $db->escape_string($chara);
-                        $chara_query = $db->simple_select("users", "*", "username ='$chara'");
-                        $charaktername = $db->fetch_array($chara_query);
-                        if (!empty($charaktername)) {
-                            $username = format_name($charaktername['username'], $charaktername['usergroup'], $charaktername['displaygroup']);
-                            $chara = build_profile_link($username, $charaktername['uid']);
-                        } else {
-                            $chara = $chara;
-                        }
-                        array_push($charalist, $chara);
-                    }
-
-                    //lasst uns die Charas wieder zusammenkleben :D
-                    $scenecharas = implode(" • ", $charalist);
+                    $scenecharas = inplaycalendar_character_links($scene['charas']);
 
                     $scenedate = date("d.m.Y", strtotime($scene['date']));
-                    $sceneplace = $scene['place'];
+                    $sceneplace = htmlspecialchars_uni($scene['place']);
 
                     $sceneinfos = $lang->sprintf($lang->ic_sceneinfos, $scenedate, $sceneplace);
 
@@ -1858,6 +1695,7 @@ function inplaycalendar_misc()
 function inplaycalendar_global()
 {
     global $db, $mybb, $templates, $lang, $inplaycalendar, $inplaycalendar_index, $inplaycalendar_alert;
+    $inplaycalendar = $inplaycalendar_index = $inplaycalendar_alert = '';
     $lang->load('inplaycalendar');
     $all_activemonth = $mybb->settings['ic_month'];
     $newyear = $mybb->settings['ic_newyear'];
@@ -1867,335 +1705,16 @@ function inplaycalendar_global()
     $birthdayfid = $mybb->settings['ic_birthday_fid'];
     $birthdayformat = $mybb->settings['ic_birthday_format'];
 
-    $activemontharray = array_map('trim', explode(',', $all_activemonth));
-
-    $montharray = array("1" => $lang->ic_january, "2" => $lang->ic_february, "3" => $lang->ic_march, "4" => $lang->ic_april, "5" => $lang->ic_may, "6" => $lang->ic_june, "7" => $lang->ic_july, "8" => $lang->ic_august, "9" => $lang->ic_september, "10" => $lang->ic_october, "11" => $lang->ic_november, "12" => $lang->ic_december,);
-
-    $activemontharray = array_map('trim', explode(',', $all_activemonth));
-
+    $months = array();
+    $activemontharray = array_values(array_unique(array_filter(array_map('intval', explode(',', $all_activemonth)), function ($month) { return $month >= 1 && $month <= 12; })));
+    $current_year = inplaycalendar_year($inplayyear);
+    $previous = 0;
     foreach ($activemontharray as $month) {
-
-
-        // Welches Jahr gehört zu diesem Monat?
-        if ($newyear == 1 && $month < $activemontharray[0]) {
-            $inplayyear = $secondyear;
-        }
-
-        // Monatstext holen
-        $monthname = $montharray[$month] . " " . $inplayyear;
-
-        $countdays = cal_days_in_month(CAL_GREGORIAN, $month, $inplayyear);
-        $days = "";
-        $birthdaycharas = "";
-        $scenes = "";
-        $inplayevents  = "";
-        $birthdaycharas = "";
-        $inplayplots = "";
-        $today = "";
-        // der Monat soll immer zweistellig sein, wenn er das nicht ist, setz bitte eine 0 davor.
-        $monthcount = sprintf('%02d', $month);
-        $firstweekday = (int)date(
-            'N',
-            strtotime("$inplayyear-$monthcount-01")
-        );
-
-        // Leere DIVs vor dem ersten Tag erzeugen
-        $days = "";
-
-        for ($i = 1; $i < $firstweekday; $i++) {
-            $days .= '<div class="calendar-day empty"></div>';
-        }
-
-
-        for ($day = 1; $day < $countdays; $day++) {
-            // um zu untersheiden, ob ein Ereignis (Szene, Event, Plot oder Geburtstag) ist und somit mit Pop up ist, oder nur eine Normale Zahl ist.
-            $status = "false";
-            // der Tag soll immer zweistellig sein. Wenn nicht, dann setz eine 0 davor.
-            $daycount = sprintf('%02d', $day);
-
-            // generiere ID für das Pop up :D muss klar definiert sein, deswegen diese zusammensetzung
-            $theday = $day . $month . $inplayyear;
-
-            // Inplaydatum zusammensetzen, um es vergleichen zu können
-            $inplaydate = $inplayyear . "-" . $monthcount . "-" . $daycount;
-            // bau die Styleklasse
-            $style = "";
-            $inplayscenes = "";
-            $birthday = "";
-            $events = "";
-            $plots = "";
-
-            // Szenen ziehen
-            $get_inplayscenes = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "threads t
-                    LEFT JOIN " . TABLE_PREFIX . "forums f
-                    on (t.fid = f.fid)
-                   where t.date = '{$inplaydate}'
-                     and t.visible = 1
-                     order by t.subject ASC
-            ");
-
-            while ($scene = $db->fetch_array($get_inplayscenes)) {
-                $scenetitle = "";
-                $scenedate = "";
-                $sceneplace = "";
-                $scenecharas = "";
-                if (!empty($scene)) {
-                    $scenetitle = "<a href='showthread.php?tid={$scene['tid']}'>" . $scene['subject'] . "</a>";
-                    $scenedate = date("d.m.Y", strtotime($scene['date']));
-                    $sceneplace = $scene['place'];
-                    $get_charas = explode(",", $scene['charas']);
-                    $charalist = array();
-                    foreach ($get_charas as $chara) {
-                        $chara = $db->escape_string($chara);
-                        $chara_query = $db->simple_select("users", "*", "username ='$chara'");
-                        $get_chara = $db->fetch_array($chara_query);
-                        if (!empty($get_chara)) {
-                            $username = format_name($get_chara['username'], $get_chara['usergroup'], $get_chara['displaygroup']);
-                            $chara = build_profile_link($username, $get_chara['uid']);
-                        }
-
-                        array_push($charalist, $chara);
-                    }
-
-                    //lasst uns die Charas wieder zusammenkleben :D
-                    $scenecharas = implode(" • ", $charalist);
-                    eval('$scenes .= "' . $templates->get('inplaycalendar_scenes') . '";');
-                    $status = "true";
-                    $inplayscenes = "ic_scenes";
-                }
-            }
-
-            // geburtstage
-
-            $lastday = $day . "." . $month . "." . $inplayyear;
-            $inplay = new DateTime($lastday);
-
-            // auslesen Geburtstagsfeld
-            if ($whichbirthday == 0) {
-                $birthdate = $day . "-" . $month;
-                $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users
-                WHERE birthday like '{$birthdate}-%'
-                ORDER BY username ASC
-                ");
-
-                while ($chara = $db->fetch_array($get_birthday)) {
-
-                    $charaage = 0;
-                    $charaname = "";
-
-                    $username = format_name($chara['username'], $chara['usergroup'], $chara['displaygroup']);
-                    $charaname = build_profile_link($username, $chara['uid']);
-
-                    if (!empty($chara['birthday'])) {
-
-                        $explode_birthday = explode("-", $chara['birthday']);
-
-                        // nun ist jeder Part vom Geburtstag ein eigener Array eingetrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                        $birth_day = $explode_birthday[0];
-                        $birth_month = $explode_birthday[1];
-                        $birth_year = $explode_birthday[2];
-
-
-
-                        $birth_year_count = strlen($birth_year);
-
-                        // dann gucken wir mal, ob das Geburtsjahr 4 Ziffern hat, sonst müssen wir auffüllen.
-                        if ($birth_year_count < 4) {
-                            $zero = "";
-                            for ($i = $birth_year_count; $i <= 3; $i++) {
-                                $zero = "0";
-                            }
-                            $birthyear = $zero . $birth_year;
-                        } else {
-                            $birthyear = $birth_year;
-                        }
-
-                        // wir formatieren Geburtstag neu :) und berechnen den Geburtstag daraus.
-
-                        $charabirthday = new DateTime($birth_day . "." . $birth_month . "." . $birthyear);
-                        $interval = $inplay->diff($charabirthday);
-                        $charaage = $interval->format("%Y Jahre");
-                    }
-                    eval('$birthdaycharas .= "' . $templates->get('inplaycalendar_birthday') . '";');
-                    if ($status != "true") {
-                        $status = "true";
-                    }
-                    $birthday = "ic_birthday";
-                }
-            }
-            // auslesen aus Profilfeld
-            elseif ($whichbirthday == 1) {
-                $birthdate = sprintf('%02d', $day) . "-" . sprintf('%02d', $month);
-                $birthdate2 = sprintf('%02d', $day) . "." . sprintf('%02d', $month);
-                $birthdate3 = sprintf('%02d', $month) . "-" . sprintf('%02d', $day);
-
-                if ($birthdayformat == 0) {
-                    // Geburtstagsformat dd.mm.yyyy
-                    $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '{$birthdate2}.%'
-                ORDER BY username ASC
-                ");
-                } elseif ($birthdayformat == 1) {
-                    // Geburtstagsformat dd-mm-yyyy
-                    $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '{$birthdate}-%'
-                ORDER BY username ASC
-                ");
-                } elseif ($birthdayformat == 2) {
-
-                    // Geburtstagsformat yyyy-mm-dd
-                    $get_birthday = $db->query("SELECT *
-                FROM " . TABLE_PREFIX . "users u
-                LEFT JOIN " . TABLE_PREFIX . "userfields uf
-                on (u.uid = uf.ufid)
-                WHERE {$birthdayfid} like '%-{$birthdate3}'
-                ORDER BY username ASC
-                ");
-                }
-
-
-                while ($chara = $db->fetch_array($get_birthday)) {
-
-                    $charaage = 0;
-                    $charaname = "";
-
-                    $username = format_name($chara['username'], $chara['usergroup'], $chara['displaygroup']);
-                    $charaname = build_profile_link($username, $chara['uid']);
-
-                    if (!empty($chara[$birthdayfid])) {
-
-                        if ($birthdayformat == 0) {
-                            // Geburtstagsformat dd.mm.yyyy
-                            $explode_birthday = explode(".", $chara[$birthdayfid]);
-
-                            // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                            $birth_day = $explode_birthday[0];
-                            $birth_month = $explode_birthday[1];
-                            $birth_year = $explode_birthday[2];
-                        } elseif ($birthdayformat == 1) {
-                            // Geburtstagsformat dd-mm-yyyy
-                            $explode_birthday = explode("-", $chara[$birthdayfid]);
-
-                            // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                            $birth_day = $explode_birthday[0];
-                            $birth_month = $explode_birthday[1];
-                            $birth_year = $explode_birthday[2];
-                        } elseif ($birthdayformat == 2) {
-
-                            // Geburtstagsformat yyyy-mm-dd
-                            $explode_birthday = explode("-", $chara[$birthdayfid]);
-
-                            // nun ist jeder Part vom Geburtstag ein eigener Arrayeintrag. Jetzt zieh ich sie mir einzeln. Arrays beginnen immer bei 0, weswegen die erste Position die 0 ist.
-                            $birth_day = $explode_birthday[2];
-                            $birth_month = $explode_birthday[1];
-                            $birth_year = $explode_birthday[0];
-                        }
-
-                        $birth_year_count = strlen($birth_year);
-
-                        // dann gucken wir mal, ob das Geburtsjahr 4 Ziffern hat, sonst müssen wir auffüllen.
-                        if ($birth_year_count < 4) {
-                            $zero = "";
-                            for ($i = $birth_year_count; $i <= 3; $i++) {
-                                $zero = "0";
-                            }
-                            $birthyear = $zero . $birth_year;
-                        } else {
-                            $birthyear = $birth_year;
-                        }
-
-                        // wir formatieren Geburtstag neu :) und berechnen den Geburtstag daraus.
-
-                        $charabirthday = new DateTime($birth_day . "." . $birth_month . "." . $birthyear);
-                        $interval = $inplay->diff($charabirthday);
-                        $charaage = $interval->format("%Y Jahre");
-                    }
-                    eval('$birthdaycharas .= "' . $templates->get('inplaycalendar_birthday') . '";');
-                    if ($status != "true") {
-                        $status = "true";
-                    }
-                    $birthday = "ic_birthday";
-                }
-            }
-
-            // events anzeigen
-
-            $inplaydate = $db->escape_string($inplaydate);
-
-            $get_events = $db->query("
-                        SELECT *
-                        FROM " . TABLE_PREFIX . "inplayevents
-                        WHERE '{$inplaydate}' BETWEEN eventdatestart AND eventdateend
-                        and ok != 0
-                    ");
-
-            while ($event = $db->fetch_array($get_events)) {
-                $eventname = "";
-                $eventplace = "";
-                $inplayevents = "";
-
-                $eventname = $event['eventname'];
-                $eventplace = $lang->sprintf($lang->ic_eventplotplace, $event['eventplace']);
-
-                eval('$inplayevents .= "' . $templates->get('inplaycalendar_events') . '";');
-
-                if ($status != "true") {
-                    $status = "true";
-                }
-
-                $events = "ic_events";
-            }
-
-            $get_plots = $db->query("
-                        SELECT *
-                        FROM " . TABLE_PREFIX . "inplayplots
-                        WHERE '{$inplaydate}' BETWEEN plotdatestart AND plotdateend
-                    ");
-
-            while ($plot = $db->fetch_array($get_plots)) {
-                $plotname = "";
-                $plotplace = "";
-                $inplayplots = "";
-
-                $plotname = $plot['plotname'];
-                $plotplace = $lang->sprintf($lang->ic_eventplotplace, $plot['plotplace']);
-
-                eval('$inplayplots .= "' . $templates->get('inplaycalendar_plots') . '";');
-
-                if ($status != "true") {
-                    $status = "true";
-                }
-
-                $plots = "ic_plots";
-            }
-
-
-            // aktuelle Datum
-            $today = $daycount . "." . $monthcount . "." . $inplayyear;
-
-
-
-            $style = $birthday . " " . $inplayscenes . " " . $plots . " " . $events;
-
-            if ($status == "true") {
-                eval('$days .= "' . $templates->get('inplaycalendar_day_popup') . '";');
-            } else {
-                eval('$days .= "' . $templates->get('inplaycalendar_day') . '";');
-            }
-        }
-
-        eval('$inplay_month  .= "' . $templates->get('inplaycalendar_month') . '";');
+        if ($newyear == 1 && $previous && $month < $previous) { $current_year = inplaycalendar_year($secondyear); }
+        $months[] = array($current_year, $month);
+        $previous = $month;
     }
-
-
+    $inplay_month = inplaycalendar_render_months($months, true);
 
     if ($mybb->settings['ic_show_indexcalendar'] == 0) {
         eval("\$inplaycalendar = \"" . $templates->get("inplaycalendar_global") . "\";");
@@ -2225,7 +1744,7 @@ function inlaycalendar_build_forumbits_forum(&$forum)
 
     if ($mybb->settings['ic_show_indexcalendar'] == 1) {
 
-        if ($forum['fid'] == $cat_id) {
+        if (is_array($forum) && ($forum['fid'] ?? 0) == $cat_id) {
             $forum['calendar'] = $inplaycalendar_index;
         }
     }
@@ -2233,168 +1752,83 @@ function inlaycalendar_build_forumbits_forum(&$forum)
 }
 
 // Play einer neuen Szene zuordnen
-function inplaycalendar_newscene()
+function inplaycalendar_is_scene_forum($forum, $archive = false)
 {
-    global $mybb, $forum, $templates, $lang, $thread, $db, $options, $post_errors, $inplaycalendar_plot;
-    //Die Sprachdatei
-    $lang->load('inplaycalendar');
-    $inplay_cat = "";
-    $inplay_cat = $mybb->settings['ipt_inplay_id'];
-    $plots = array();
-    $get_plots = $db->query("SELECT *
-    FROM " . TABLE_PREFIX . "inplayplots
-    where active = 1
-    ORDER BY plotname ASC
-    ");
-
-    while ($row = $db->fetch_array($get_plots)) {
-        $plots[$row['pid']] = $row['plotname'];
-    }
-
-    $forum['parentlist'] = "," . $forum['parentlist'] . ",";
-    if (preg_match("/,$inplay_cat,/i", $forum['parentlist'])) {
-        if ($mybb->input['previewpost'] || $post_errors) {
-
-            $options = "";
-
-            foreach ($plots as $pid => $plotname) {
-                $selected = ($pid == $mybb->input['plot']) ? ' selected="selected"' : '';
-
-                $options .= '<option value="' . $pid . '"' . $selected . '>'
-                    . htmlspecialchars_uni($plotname) .
-                    '</option>';
-            }
-        } else {
-            $options = "";
-
-            foreach ($plots as $pid => $plotname) {
-                $selected = ($pid == $thread['plot']) ? ' selected="selected"' : '';
-
-                $options .= '<option value="' . $pid . '"' . $selected . '>'
-                    . htmlspecialchars_uni($plotname) .
-                    '</option>';
-            }
-        }
-    }
-
-    eval("\$inplaycalendar_plot = \"" . $templates->get("inplaycalendar_thread") . "\";");
+    global $mybb;
+    $parents = array_map('intval', explode(',', (string)($forum['parentlist'] ?? '')));
+    $parents[] = (int)($forum['fid'] ?? 0);
+    $inplay = (int)($mybb->settings['ipt_inplay_id'] ?? 0);
+    $archive_id = (int)($mybb->settings['ipt_archive_id'] ?? 0);
+    return ($inplay && in_array($inplay, $parents, true)) || ($archive && $archive_id && in_array($archive_id, $parents, true));
 }
 
-// Plot auch mit in der Threadtabelle speichern
+function inplaycalendar_plot_options($selected_plot)
+{
+    global $db;
+    $options = '';
+    $query = $db->simple_select('inplayplots', 'pid,plotname', "active = 1 OR pid = " . (int)$selected_plot, array('order_by' => 'plotname'));
+    while ($row = $db->fetch_array($query)) {
+        $pid = (int)$row['pid'];
+        $selected = $pid === (int)$selected_plot ? ' selected="selected"' : '';
+        $options .= '<option value="' . $pid . '"' . $selected . '>' . htmlspecialchars_uni($row['plotname']) . '</option>';
+    }
+    return $options;
+}
+
+function inplaycalendar_newscene()
+{
+    global $mybb, $forum, $templates, $lang, $options, $inplaycalendar_plot;
+    $inplaycalendar_plot = '';
+    if (!inplaycalendar_is_scene_forum($forum)) { return; }
+    $lang->load('inplaycalendar');
+    $options = inplaycalendar_plot_options($mybb->get_input('plot', MyBB::INPUT_INT));
+    eval("\$inplaycalendar_plot = \"" . $templates->get("inplaycalendar_thread") . "\";");
+}
 
 function inplaycalendar_newscene_do()
 {
-    global $db, $mybb, $templates, $tid, $forum;
-    // variabeln leeren
-    $inplay_cat = "";
-    $plotid = 0;
-
-    // variabel füllen
-    $inplay_cat = $mybb->settings['ipt_inplay_id'];
-
-    $forum['parentlist'] = "," . $forum['parentlist'] . ",";
-    if (preg_match("/,$inplay_cat,/i", $forum['parentlist'])) {
-
-
-        // und ab in die Datenbank damit :D wir wollen es ja noch auslesen könne
-        $plotid = $_POST['plot'];
-
-        $newscene = array(
-            "plotid" => $plotid,
-        );
-
-        $db->update_query("threads", $newscene, "tid = {$tid}");
-    }
+    global $db, $mybb, $tid, $forum;
+    if (!inplaycalendar_is_scene_forum($forum) || !isset($mybb->input['plot'])) { return; }
+    $plotid = $mybb->get_input('plot', MyBB::INPUT_INT);
+    $tid = (int)$tid;
+    if ($plotid && !$db->fetch_field($db->simple_select('inplayplots', 'pid', "pid = {$plotid} AND active = 1"), 'pid')) { $plotid = 0; }
+    $db->update_query('threads', array('plotid' => $plotid), "tid = {$tid}");
 }
 
-// Szene editeren
-/* Wir möchten die Szene auch editieren */
 function inplaycalendar_editscene()
 {
-    global $mybb, $db, $templates, $forum, $thread, $post_errors, $lang, $inplaycalendar_plot;
-
-    // variabel leeren
-    $inplay_cat = "";
-    $archive_forum = "";
-
-    // variabel füllen
-    $inplay_cat = $mybb->settings['ipt_inplay_id'];
-    $archive_forum = $mybb->setting['ipt_archive_id'];
-
-    $plots = array();
-
-    $get_plots = $db->query("SELECT *
-    FROM " . TABLE_PREFIX . "inplayplots
-    where active = 1
-    ORDER BY plotname ASC
-    ");
-
-    while ($row = $db->fetch_array($get_plots)) {
-        $plots[$row['pid']] = $row['plotname'];
-    }
-
-    // und einmal auslesen
-    $query = $db->simple_select(
-        "threads",
-        "plotid",
-        "tid=" . (int)$thread['tid']
-    );
-
-
-    $thread_plot = (int)$db->fetch_field($query, "plotid");
-
-    $selected_plot = ($mybb->input['previewpost'] || $post_errors)
-        ? $mybb->get_input('plot', MyBB::INPUT_INT)
-        : $thread_plot;
-
-    $forum['parentlist'] = "," . $forum['parentlist'] . ",";
-
-    if (preg_match("/,$inplay_cat,/i", $forum['parentlist']) || preg_match("/,$archive_forum,/i", $forum['parentlist'])) {
-        $pid = $mybb->get_input('pid', MyBB::INPUT_INT);
-
-        if ($thread['firstpost'] == $pid) {
-            $options = '';
-
-            foreach ($plots as $plotid => $plotname) {
-                $selected = ($plotid == $selected_plot) ? ' selected="selected"' : '';
-
-                $options .= '<option value="' . $plotid . '"' . $selected . '>'
-                    . htmlspecialchars_uni($plotname) .
-                    '</option>';
-            }
-        }
-    }
-
+    global $mybb, $forum, $thread, $templates, $lang, $post_errors, $options, $inplaycalendar_plot;
+    $inplaycalendar_plot = '';
+    if (!inplaycalendar_is_scene_forum($forum, true) || (int)$thread['firstpost'] !== $mybb->get_input('pid', MyBB::INPUT_INT)) { return; }
+    $lang->load('inplaycalendar');
+    $selected_plot = ($mybb->get_input('previewpost') || !empty($post_errors)) ? $mybb->get_input('plot', MyBB::INPUT_INT) : (int)$thread['plotid'];
+    $options = inplaycalendar_plot_options($selected_plot);
     eval("\$inplaycalendar_plot = \"" . $templates->get("inplaycalendar_thread") . "\";");
 }
 
-
-/* geänderte Daten  in die Datenbank überspielen*/
 function inplaycalendar_editscene_do()
 {
-    global $mybb, $forum, $db, $templates, $thread, $tid, $pid;
-    // variabel leeren
-    $inplay_cat = "";
-    $archive_forum = "";
-
-    // variabel füllen
-    $inplay_cat = $mybb->setting['ipt_inplay_id'];
-    $archive_forum = $mybb->setting['ipt_archive_id'];
-
-    $forum['parentlist'] = "," . $forum['parentlist'] . ",";
-    if (preg_match("/,$inplay_cat,/i", $forum['parentlist']) or preg_match("/$archive_forum,/i", $forum['parentlist'])) {
-        if ($thread['firstpost'] == $pid) {
-            $plotid = $mybb->input['plot'];
-
-            $editscene = array(
-                "plotid" => $plotid
-            );
-
-            $db->update_query("threads", $editscene, "tid = {$tid}");
-        }
-    }
+    global $mybb, $forum, $thread, $db;
+    if (!inplaycalendar_is_scene_forum($forum, true) || (int)$thread['firstpost'] !== $mybb->get_input('pid', MyBB::INPUT_INT) || !isset($mybb->input['plot'])) { return; }
+    $plotid = $mybb->get_input('plot', MyBB::INPUT_INT);
+    if ($plotid && !$db->fetch_field($db->simple_select('inplayplots', 'pid', "pid = {$plotid} AND (active = 1 OR pid = " . (int)$thread['plotid'] . ")"), 'pid')) { return; }
+    $tid = (int)$thread['tid'];
+    $db->update_query('threads', array('plotid' => $plotid), "tid = {$tid}");
 }
 
+function inplaycalendar_form_tokens($html, $action)
+{
+    global $mybb;
+    $pattern = '/(<form\b[^>]*action=["\']' . preg_quote($action, '/') . '["\'][^>]*>)/i';
+    return preg_replace($pattern, '$1<input type="hidden" name="my_post_key" value="' . htmlspecialchars_uni($mybb->post_code) . '" />', $html);
+}
+
+function inplaycalendar_date_valid($value)
+{
+    if (!preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $value)) { return false; }
+    list($year,$month,$day) = array_map('intval', explode('-', $value));
+    return checkdate($month,$day,$year);
+}
 
 // modcp
 function inlaycalendar_modcp_nav()
@@ -2406,7 +1840,10 @@ function inlaycalendar_modcp_nav()
 
 function inplaycalendar_modcp()
 {
-    global $mybb, $templates, $lang, $header, $headerinclude, $footer, $db, $page, $modcp_nav, $parser, $pmhandler,  $session;
+    global $mybb, $templates, $lang, $header, $headerinclude, $footer, $db, $page, $modcp_nav, $theme, $parser, $pmhandler,  $session;
+    if ($mybb->get_input('action') !== 'events') { return; }
+    if (empty($mybb->user['uid']) || empty($mybb->usergroup['canmodcp'])) { error_no_permission(); }
+    $openevents = "";
     require_once MYBB_ROOT . "inc/class_parser.php";
     $parser = new postParser;
     require_once MYBB_ROOT . "inc/datahandlers/pm.php";
@@ -2446,21 +1883,23 @@ function inplaycalendar_modcp()
             $eventstart = date("d.m.Y", strtotime($row['eventdatestart']));
             $eventend = date("d.m.Y", strtotime($row['eventdateend']));
             $eid = $row['eid'];
-            $eventname = $row['eventname'];
+            $eventname = htmlspecialchars_uni($row['eventname']);
             $eventdate = $lang->sprintf($lang->ic_eventdate, $eventstart, $eventend);
-            $eventgroup = $lang->sprintf($lang->ic_eventshowgroup, $row['eventgroup']);
-            $eventplace = $lang->sprintf($lang->ic_eventshowplace, $row['eventplace']);
-            $eventdesc = html_entity_decode($parser->parse_message($row['eventdesc'], $options));
+            $eventgroup = $lang->sprintf($lang->ic_eventshowgroup, htmlspecialchars_uni($row['eventgroup']));
+            $eventplace = $lang->sprintf($lang->ic_eventshowplace, htmlspecialchars_uni($row['eventplace']));
+            $eventdesc = $parser->parse_message($row['eventdesc'], array_merge($options, array("allow_html" => 0)));
             eval("\$openevents .= \"" . $templates->get("inplaycalendar_modcp_events") . "\";");
         }
 
-        if (isset($_POST['acceptevent'])) {
+        if ($mybb->request_method === 'post' && isset($mybb->input['acceptevent'])) {
+            verify_post_check($mybb->get_input('my_post_key'));
             $eid = 0;
             $eventname = "";
             $uid = 0;
-            $eid = $_POST['eid'];
+            $eid = $mybb->get_input('eid', MyBB::INPUT_INT);
 
-            $get_event = $db->fetch_array($db->simple_select("inplayevents", "*", "eid = {$eid}"));
+            $get_event = $db->fetch_array($db->simple_select("inplayevents", "*", "eid = {$eid} AND ok = 0"));
+            if (!$get_event) { error_no_permission(); }
             $eventname = $db->escape_string($get_event['eventname']);
             $uid = $get_event['uid'];
 
@@ -2482,20 +1921,22 @@ function inplaycalendar_modcp()
             redirect("modcp.php?action=events", $lang->ic_accept_event_solved);
         }
 
-        if (isset($_POST['denyevent'])) {
+        if ($mybb->request_method === 'post' && isset($mybb->input['denyevent'])) {
+            verify_post_check($mybb->get_input('my_post_key'));
             $eid = 0;
             $eventname = "";
             $uid = 0;
             $reason = "";
             $eventdesc = "";
 
-            $eid = $_POST['eid'];
-            $get_event = $db->fetch_array($db->simple_select("inplayevents", "*", "eid = {$eid}"));
+            $eid = $mybb->get_input('eid', MyBB::INPUT_INT);
+            $get_event = $db->fetch_array($db->simple_select("inplayevents", "*", "eid = {$eid} AND ok = 0"));
+            if (!$get_event) { error_no_permission(); }
             $eventname = $db->escape_string($get_event['eventname']);
             $uid = $get_event['uid'];
-            $reason = $db->escape_string($_POST['reason']);
+            $reason = $db->escape_string($mybb->get_input('reason'));
             $eventname = $get_event['eventname'];
-            $eventdesc = html_entity_decode($parser->parse_message($get_event['eventdesc'], $options));
+            $eventdesc = $parser->parse_message($get_event['eventdesc'], array_merge($options, array("allow_html" => 0)));
             $message = $lang->sprintf($lang->ic_deny_text, $eventname, $reason, $eventdesc);
             $fromuid = $mybb->user['uid'];
             $can_pm = $db->fetch_field($db->simple_select("users", "receivepms", "uid = '{$uid}'"), "receivepms");
@@ -2533,6 +1974,7 @@ function inplaycalendar_modcp()
         }
 
         eval("\$page = \"" . $templates->get("inplaycalendar_modcp") . "\";");
+        $page = inplaycalendar_form_tokens($page, "modcp.php?action=events");
         output_page($page);
     }
 }
@@ -2603,7 +2045,7 @@ function inplaycalendar_manage_inplaycalendar()
     // Plots
     if ($run_module == 'config' && $action_file == "inplaycalendar") {
         // Event Übersicht
-        if ($mybb->input['action'] == "inplaycalendarevent") {
+        if ($mybb->get_input('action') == "inplaycalendarevent") {
 
             // Add a breadcrumb - Navigation Seite
             $page->add_breadcrumb_item($lang->inplaycalendar_overviewevent);
@@ -2756,9 +2198,10 @@ function inplaycalendar_manage_inplaycalendar()
 
         $error = [];
 
-        if ($mybb->input['action'] == "add_event") {
+        if ($mybb->get_input('action') == "add_event") {
 
             if ($mybb->request_method == "post") {
+                verify_post_check($mybb->get_input('my_post_key'));
 
                 $eventname      = $db->escape_string($mybb->get_input('eventname'));
                 $eventdesc      = $db->escape_string($mybb->get_input('eventdesc'));
@@ -2796,6 +2239,7 @@ function inplaycalendar_manage_inplaycalendar()
                 }
 
 
+                if ($start && $end && $start > $end) { $error[] = 'Das Enddatum darf nicht vor dem Startdatum liegen.'; }
                 if (empty($error)) {
 
                     $new_event = [
@@ -2950,11 +2394,12 @@ function inplaycalendar_manage_inplaycalendar()
         }
 
         // event bearbeiten
-        if ($mybb->input['action'] == "edit_event") {
+        if ($mybb->get_input('action') == "edit_event") {
 
             $error = [];
 
             if ($mybb->request_method == "post") {
+                verify_post_check($mybb->get_input('my_post_key'));
 
                 $eid = $mybb->get_input('eid', MyBB::INPUT_INT);
 
@@ -2994,6 +2439,7 @@ function inplaycalendar_manage_inplaycalendar()
                 }
 
 
+                if ($start && $end && $start > $end) { $error[] = 'Das Enddatum darf nicht vor dem Startdatum liegen.'; }
                 if (empty($error)) {
 
                     $edit_event = [
@@ -3075,6 +2521,7 @@ function inplaycalendar_manage_inplaycalendar()
             );
 
             $edit_event = $db->fetch_array($query);
+            if (!$edit_event) { admin_redirect("index.php?module=config-inplaycalendar&action=inplaycalendarevent"); }
 
 
             if (!empty($error)) {
@@ -3176,7 +2623,7 @@ function inplaycalendar_manage_inplaycalendar()
 
             exit;
         }
-        if ($mybb->input['action'] == "delete_event") {
+        if ($mybb->get_input('action') == "delete_event") {
 
             $eid = $mybb->get_input('eid', MyBB::INPUT_INT);
 
@@ -3211,7 +2658,7 @@ function inplaycalendar_manage_inplaycalendar()
             }
 
 
-            if (!verify_post_check($mybb->input['my_post_key'])) {
+            if (!verify_post_check($mybb->get_input('my_post_key'), true)) {
 
                 flash_message(
                     $lang->invalid_post_verify_key2,
@@ -3263,7 +2710,7 @@ function inplaycalendar_manage_inplaycalendar()
         }
 
         // Plot Übersicht
-        if ($mybb->input['action'] == "inplaycalendarplot") {
+        if ($mybb->get_input('action') == "inplaycalendarplot") {
 
             // Add a breadcrumb - Navigation Seite
             $page->add_breadcrumb_item($lang->inplaycalendar_overviewplot);
@@ -3416,9 +2863,10 @@ function inplaycalendar_manage_inplaycalendar()
 
         $error = [];
 
-        if ($mybb->input['action'] == "add_plot") {
+        if ($mybb->get_input('action') == "add_plot") {
 
             if ($mybb->request_method == "post") {
+                verify_post_check($mybb->get_input('my_post_key'));
 
                 $plotname      = $db->escape_string($mybb->get_input('plotname'));
                 $plotdesc      = $db->escape_string($mybb->get_input('plotdesc'));
@@ -3456,6 +2904,7 @@ function inplaycalendar_manage_inplaycalendar()
                 }
 
 
+                if ($start && $end && $start > $end) { $error[] = 'Das Enddatum darf nicht vor dem Startdatum liegen.'; }
                 if (empty($error)) {
 
                     $new_plot = [
@@ -3619,11 +3068,12 @@ function inplaycalendar_manage_inplaycalendar()
         }
 
         // plot bearbeiten
-        if ($mybb->input['action'] == "edit_plot") {
+        if ($mybb->get_input('action') == "edit_plot") {
 
             $error = [];
 
             if ($mybb->request_method == "post") {
+                verify_post_check($mybb->get_input('my_post_key'));
 
                 $pid = $mybb->get_input('pid', MyBB::INPUT_INT);
 
@@ -3663,6 +3113,7 @@ function inplaycalendar_manage_inplaycalendar()
                 }
 
 
+                if ($start && $end && $start > $end) { $error[] = 'Das Enddatum darf nicht vor dem Startdatum liegen.'; }
                 if (empty($error)) {
 
                     $edit_plot = [
@@ -3743,6 +3194,7 @@ function inplaycalendar_manage_inplaycalendar()
             );
 
             $edit_plot = $db->fetch_array($query);
+            if (!$edit_plot) { admin_redirect("index.php?module=config-inplaycalendar&action=inplaycalendarplot"); }
 
 
             if (!empty($error)) {
@@ -3853,7 +3305,7 @@ function inplaycalendar_manage_inplaycalendar()
 
             exit;
         }
-        if ($mybb->input['action'] == "delete_plot") {
+        if ($mybb->get_input('action') == "delete_plot") {
 
             $pid = $mybb->get_input('pid', MyBB::INPUT_INT);
 
@@ -3888,7 +3340,7 @@ function inplaycalendar_manage_inplaycalendar()
             }
 
 
-            if (!verify_post_check($mybb->input['my_post_key'])) {
+            if (!verify_post_check($mybb->get_input('my_post_key'), true)) {
 
                 flash_message(
                     $lang->invalid_post_verify_key2,
